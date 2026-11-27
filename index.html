@@ -7,6 +7,8 @@
   
   <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="https://cdn.jsdelivr.net/npm/lucide@0.263.0/dist/umd/lucide.min.js"></script>
+  <!-- เพิ่ม LINE LIFF SDK -->
+  <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <link href="https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   
   <script>
@@ -100,15 +102,74 @@
   </div>
 
 <script>
-// ===== State =====
-// โหลดข้อมูลประวัติจาก LocalStorage แทนฐานข้อมูลของ Canva
-let allRecords = JSON.parse(localStorage.getItem('admitRecords')) || [];
-
+// ===== Config =====
+const LIFF_ID = '2007625222-OfzafGmV'; // <--- แก้ตรงนี้ครับ เช่น '2001234567-AbCdEfGh'
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbx5_3FWKCN8m6nJ6gNY7K8L5tiyvNLLLWTXQGgDiMKylZOxblOqC8M9WZxjwlUekS0yXw/exec';
-const LINE_ACCESS_TOKEN = 'lxhTUTLuof/HANr6s4xZIlDD6IiWldvBiaES2SnJp76zyrtFKQXE4F7JyhTmU9Pt2KfjYGXt4r0lipXkX0XcbUtux4ZgluCczFdimMPqPz15WBzkRP1cjADUk2MOuP0ZbRrgBstmzgTwpE3+KIYFRQdB04t89/1O/w1cDnyilFU=';
 const LINE_GROUP_ID = 'C8bfc3d76696780abdfd5f0f0ae0a0f78';
 
-// ===== Form =====
+let allRecords = JSON.parse(localStorage.getItem('admitRecords')) || [];
+let isLiffReady = false;
+
+// ===== LIFF Initialization =====
+async function initLiff() {
+  try {
+    await liff.init({ liffId: LIFF_ID });
+    isLiffReady = true;
+
+    // ตรวจสอบว่าเปิดมาจากปุ่ม "แชร์เข้ากลุ่มหมอ" หรือไม่
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('mode') === 'share') {
+      document.getElementById('app').innerHTML = `
+        <div class="h-full flex flex-col items-center justify-center p-6 text-center">
+          <div class="w-12 h-12 rounded-2xl bg-mint2 flex items-center justify-center mb-3 animate-pulse">
+            <span class="text-2xl">📤</span>
+          </div>
+          <p class="text-txt font-bold">กำลังเปิดหน้าต่างเลือกกลุ่มหมอ...</p>
+        </div>`;
+
+      const rec = {
+        date: urlParams.get('date') || '',
+        full_name: urlParams.get('name') || '',
+        department: urlParams.get('dept') || '',
+        first_dx: urlParams.get('dx') || '',
+        symptoms: urlParams.get('sym') || '',
+        hd_center: urlParams.get('hd') || '',
+        last_hd_date: urlParams.get('lhd') || '',
+        vascular_access: urlParams.get('acc') || '',
+        insurance: urlParams.get('ins') || '',
+        note: urlParams.get('note') || ''
+      };
+      await shareToDoctorGroup(rec);
+    }
+  } catch (err) {
+    console.error('LIFF Init Error:', err);
+  }
+}
+initLiff();
+
+// ===== Share Target Picker (สำหรับแอดมินแชร์เข้ากลุ่มหมอ ไม่เสียโควต้า) =====
+async function shareToDoctorGroup(record) {
+  if (!liff.isLoggedIn()) {
+    liff.login();
+    return;
+  }
+  if (!liff.isApiAvailable('shareTargetPicker')) {
+    alert('กรุณาเปิดผ่านแอป LINE เพื่อใช้งานปุ่มแชร์');
+    liff.closeWindow();
+    return;
+  }
+  // สร้าง Flex สำหรับกลุ่มหมอ (false = ไม่ใส่ปุ่มแชร์ซ้อน)
+  const flexMsg = createFlexMessage(record, false);
+  try {
+    await liff.shareTargetPicker([flexMsg]);
+  } catch (err) {
+    console.error('Share failed:', err);
+  } finally {
+    liff.closeWindow(); // แชร์เสร็จหรือกดยกเลิก ให้ปิดหน้าจอเองทันที
+  }
+}
+
+// ===== Form Submit =====
 document.getElementById('f-date').valueAsDate = new Date();
 
 document.getElementById('admitForm').addEventListener('submit', async (e) => {
@@ -119,7 +180,7 @@ document.getElementById('admitForm').addEventListener('submit', async (e) => {
 
   const btn = document.getElementById('btn-submit');
   btn.disabled = true;
-  btn.innerHTML = '<span class="animate-pulse">กำลังบันทึก...</span>';
+  btn.innerHTML = '<span class="animate-pulse">กำลังบันทึกและส่งรายงาน...</span>';
 
   const record = {
     date: g('f-date'),
@@ -136,26 +197,32 @@ document.getElementById('admitForm').addEventListener('submit', async (e) => {
   };
 
   try {
-    // 1. ส่งข้อมูลไปบันทึกชีต (GAS จะวิ่งเข้าเงื่อนไข else)
+    // 1. ส่งข้อมูลไปบันทึก Google Sheet
     const params = new URLSearchParams();
     Object.keys(record).forEach(key => params.append(key, record[key]));
+    const gasResult = await fetch(GAS_URL, { method: 'POST', body: params });
 
-    const gasResult = await fetch(GAS_URL, {
-      method: 'POST',
-      body: params // แก้จาก payload เป็น body แล้วค่ะ
-    });
-    
-    // 2. ส่งข้อมูลไป LINE (ใช้ฟังก์ชันเดิมของคุณ)
-    const lineSent = await sendToLine(record);
-    
+    // 2. ส่ง Flex (พร้อมปุ่มแชร์) เข้ากลุ่มแอดมิน 3 คน ผ่าน GAS
+    await sendToLine(record);
+
     if (gasResult.ok) {
-      showToast('✓ บันทึกและส่งรายงานสำเร็จ', 'ok');
-      
-      // บันทึกประวัติลงเครื่อง
       allRecords.unshift(record);
-      if(allRecords.length > 100) allRecords.pop();
+      if (allRecords.length > 100) allRecords.pop();
       localStorage.setItem('admitRecords', JSON.stringify(allRecords));
 
+      // 3. ถ้าเปิดใน LINE OA (LIFF) -> ปล่อย Flex รับทราบฝั่งยูสเซอร์ แล้วปิดหน้าจอเอง
+      if (isLiffReady && liff.isInClient()) {
+        try {
+          await liff.sendMessages([createThankYouFlex()]);
+        } catch (err) {
+          console.warn('sendMessages failed:', err);
+        }
+        liff.closeWindow();
+        return;
+      }
+
+      // ถ้าเปิดผ่านเบราว์เซอร์ปกติ
+      showToast('✓ บันทึกและส่งรายงานสำเร็จ', 'ok');
       showPreviewCard(record);
       resetForm();
     } else {
@@ -176,7 +243,140 @@ function resetForm() {
   document.getElementById('f-date').valueAsDate = new Date();
 }
 
-// ===== Preview Card (LINE-style message) =====
+// ===== Flex Message 1: การ์ดรับทราบฝั่งยูสเซอร์ (ไม่เสียโควต้า) =====
+function createThankYouFlex() {
+  return {
+    type: "flex",
+    altText: "รับทราบค่ะ ขอบพระคุณที่รายงานเข้ามาค่ะ",
+    contents: {
+      type: "bubble",
+      size: "kilo",
+      body: {
+        type: "box",
+        layout: "vertical",
+        backgroundColor: "#F3F9F7",
+        paddingAll: "20px",
+        contents: [
+          {
+            type: "text",
+            text: "✅ รับทราบค่ะ",
+            weight: "bold",
+            size: "lg",
+            color: "#52B8A3",
+            align: "center"
+          },
+          {
+            type: "text",
+            text: "ขอบพระคุณที่รายงานเข้ามาค่ะ",
+            size: "sm",
+            color: "#2D1B4E",
+            align: "center",
+            margin: "sm",
+            wrap: true
+          }
+        ]
+      }
+    }
+  };
+}
+
+// ===== Flex Message 2: การ์ดข้อมูลผู้ป่วย (สำหรับกลุ่มแอดมิน & กลุ่มหมอ) =====
+function createFlexMessage(record, includeShareBtn = true) {
+  const footerContents = [];
+
+  if (includeShareBtn) {
+    const shareParams = new URLSearchParams({
+      mode: 'share',
+      date: record.date || '',
+      name: record.full_name || '',
+      dept: record.department || '',
+      dx: record.first_dx || '',
+      sym: (record.symptoms || '').slice(0, 150),
+      hd: record.hd_center || '',
+      lhd: record.last_hd_date || '',
+      acc: record.vascular_access || '',
+      ins: record.insurance || '',
+      note: (record.note || '').slice(0, 150)
+    }).toString();
+
+    footerContents.push({
+      type: "button",
+      style: "primary",
+      color: "#52B8A3",
+      height: "sm",
+      action: {
+        type: "uri",
+        label: "📤 แชร์เข้ากลุ่มหมอ",
+        uri: `https://liff.line.me/${LIFF_ID}?${shareParams}`
+      }
+    });
+  }
+
+  footerContents.push({
+    type: "text",
+    text: "📱 ส่งจาก Admit Report System",
+    size: "xs",
+    color: "#999999",
+    align: "center",
+    margin: "sm"
+  });
+
+  return {
+    type: "flex",
+    altText: `🏥 Admit Report: ${record.full_name}`,
+    contents: {
+      type: "bubble",
+      header: {
+        type: "box", layout: "vertical", backgroundColor: "#52B8A3", spacing: "none", margin: "none",
+        contents: [
+          { type: "text", text: "🏥 Admit Report", weight: "bold", color: "#FFFFFF", size: "xl" },
+          { type: "text", text: record.date || "N/A", color: "#D4F1EB", size: "xs", margin: "md" }
+        ]
+      },
+      body: {
+        type: "box", layout: "vertical", spacing: "md",
+        contents: [
+          { type: "text", text: record.full_name || "N/A", weight: "bold", size: "xl", color: "#2D1B4E" },
+          { type: "separator", margin: "md" },
+          record.department ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "แผนก:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.department, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.first_dx ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "First Dx:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.first_dx, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.symptoms ? { type: "box", layout: "vertical", spacing: "xs", margin: "md", contents: [{ type: "text", text: "อาการ:", color: "#6B5B7F", size: "sm", weight: "bold" }, { type: "text", text: record.symptoms, wrap: true, color: "#2D1B4E", size: "sm" }] } : null,
+          record.hd_center ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "ศูนย์ HD:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.hd_center, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.last_hd_date ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "HD ล่าสุด:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.last_hd_date, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.vascular_access ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "เส้นฟอก:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.vascular_access, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.insurance ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "สิทธิ์:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.insurance, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
+          record.note ? { type: "box", layout: "vertical", spacing: "xs", margin: "md", contents: [{ type: "text", text: "หมายเหตุ:", color: "#6B5B7F", size: "sm", weight: "bold" }, { type: "text", text: record.note, wrap: true, color: "#2D1B4E", size: "sm" }] } : null
+        ].filter(Boolean)
+      },
+      footer: {
+        type: "box", layout: "vertical", spacing: "sm",
+        contents: footerContents
+      }
+    }
+  };
+}
+
+// ===== Send to Admin LINE Group via GAS =====
+async function sendToLine(record) {
+  try {
+    const flexMessage = createFlexMessage(record, true); // true = มีปุ่มแชร์เข้ากลุ่มหมอ
+    const response = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        action: 'sendLine',
+        groupId: LINE_GROUP_ID,
+        flexMessage: JSON.stringify(flexMessage)
+      })
+    });
+    return response.ok;
+  } catch (error) {
+    console.error('Send to LINE failed:', error);
+    return false;
+  }
+}
+
+// ===== Preview Card & History (เดิม) =====
 function showPreviewCard(rec) {
   const formatDate = d => { if (!d) return '-'; const p = d.split('-'); return p.length===3 ? `${p[2]}/${p[1]}/${p[0]}` : d; };
   const row = (icon, label, val) => val ? `
@@ -201,7 +401,6 @@ function showPreviewCard(rec) {
           <i data-lucide="x" class="text-gray-400" style="width:18px;height:18px"></i>
         </button>
       </div>
-
       <div class="msg-card rounded-2xl p-4 mb-4">
         <div class="text-base font-bold text-purple5 mb-2">${rec.full_name || '-'}</div>
         <div class="divide-y divide-mint1">
@@ -215,7 +414,6 @@ function showPreviewCard(rec) {
           ${rec.note ? row('message-square','หมายเหตุ',rec.note) : ''}
         </div>
       </div>
-
       <div class="flex gap-2">
         <button onclick="copyCardText()" class="flex-1 bg-mint1 hover:bg-mint2 text-mint5 font-semibold py-2.5 rounded-xl flex items-center justify-center gap-2 text-sm transition-colors">
           <i data-lucide="copy" style="width:15px;height:15px"></i> คัดลอกข้อความ
@@ -249,159 +447,37 @@ function copyCardText() {
   navigator.clipboard.writeText(lines).then(() => showToast('คัดลอกแล้ว ✓', 'ok')).catch(() => showToast('ไม่สามารถคัดลอกได้', 'warn'));
 }
 
-// ===== Send to LINE via GAS =====
-async function sendToLine(record) {
-  try {
-    const flexMessage = {
-      type: "flex",
-      altText: `🏥 Admit Report: ${record.full_name}`,
-      contents: {
-        type: "bubble",
-        header: {
-          type: "box", layout: "vertical", backgroundColor: "#52B8A3", spacing: "none", margin: "none",
-          contents: [
-            { type: "text", text: "🏥 Admit Report", weight: "bold", color: "#FFFFFF", size: "xl" },
-            { type: "text", text: record.date || "N/A", color: "#D4F1EB", size: "xs", margin: "md" }
-          ]
-        },
-        body: {
-          type: "box", layout: "vertical", spacing: "md",
-          contents: [
-            { type: "text", text: record.full_name || "N/A", weight: "bold", size: "xl", color: "#2D1B4E" },
-            { type: "separator", margin: "md" },
-            record.department ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "แผนก:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.department, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.first_dx ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "First Dx:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.first_dx, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.symptoms ? { type: "box", layout: "vertical", spacing: "xs", margin: "md", contents: [{ type: "text", text: "อาการ:", color: "#6B5B7F", size: "sm", weight: "bold" }, { type: "text", text: record.symptoms, wrap: true, color: "#2D1B4E", size: "sm" }] } : null,
-            record.hd_center ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "ศูนย์ HD:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.hd_center, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.last_hd_date ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "HD ล่าสุด:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.last_hd_date, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.vascular_access ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "เส้นฟอก:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.vascular_access, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.insurance ? { type: "box", layout: "baseline", spacing: "sm", margin: "md", contents: [{ type: "text", text: "สิทธิ์:", color: "#6B5B7F", size: "sm", flex: 2 }, { type: "text", text: record.insurance, wrap: true, color: "#2D1B4E", size: "sm", weight: "bold", flex: 3 }] } : null,
-            record.note ? { type: "box", layout: "vertical", spacing: "xs", margin: "md", contents: [{ type: "text", text: "หมายเหตุ:", color: "#6B5B7F", size: "sm", weight: "bold" }, { type: "text", text: record.note, wrap: true, color: "#2D1B4E", size: "sm" }] } : null
-          ].filter(Boolean)
-        },
-        footer: {
-          type: "box", layout: "vertical", spacing: "sm",
-          contents: [{ type: "text", text: "📱 ส่งจาก Admit Report System", size: "xs", color: "#999999", align: "center" }]
-        }
-      }
-    };
-
-    const response = await fetch(GAS_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        action: 'sendLine',
-        groupId: LINE_GROUP_ID,
-        flexMessage: JSON.stringify(flexMessage)
-      })
-    });
-
-    if (response.ok) {
-      console.log('✓ LINE Flex Message sent via GAS');
-      return true;
-    } else {
-      console.warn('⚠️ LINE notification failed');
-      return false;
-    }
-  } catch (error) {
-    console.error('Send to LINE failed:', error);
-    return false;
-  }
-}
-
-// ===== History =====
-function showHistory() {
-  renderHistory();
-  document.getElementById('history-overlay').classList.remove('hidden');
-}
+function showHistory() { renderHistory(); document.getElementById('history-overlay').classList.remove('hidden'); }
 function closeHistory() { document.getElementById('history-overlay').classList.add('hidden'); }
 document.getElementById('history-overlay').addEventListener('click', e => { if (e.target === e.currentTarget) closeHistory(); });
 
 function renderHistory() {
   const panel = document.getElementById('history-panel');
   if (!allRecords.length) {
-    panel.innerHTML = `
-      <div class="p-6 text-center">
-        <div class="flex items-center justify-between mb-4">
-          <h3 class="text-base font-bold text-txt">ประวัติรายงาน</h3>
-          <button onclick="closeHistory()" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center"><i data-lucide="x" class="text-gray-400" style="width:18px;height:18px"></i></button>
-        </div>
-        <i data-lucide="inbox" class="text-mint2 mx-auto mb-2" style="width:40px;height:40px"></i>
-        <p class="text-txtlight text-sm">ยังไม่มีข้อมูล</p>
-      </div>`;
+    panel.innerHTML = `<div class="p-6 text-center"><div class="flex items-center justify-between mb-4"><h3 class="text-base font-bold text-txt">ประวัติรายงาน</h3><button onclick="closeHistory()" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center"><i data-lucide="x" class="text-gray-400" style="width:18px;height:18px"></i></button></div><i data-lucide="inbox" class="text-mint2 mx-auto mb-2" style="width:40px;height:40px"></i><p class="text-txtlight text-sm">ยังไม่มีข้อมูล</p></div>`;
     lucide.createIcons();
     return;
   }
-
-  let html = `
-    <div class="p-5">
-      <div class="flex items-center justify-between mb-4">
-        <h3 class="text-base font-bold text-txt">ประวัติรายงาน (${allRecords.length})</h3>
-        <button onclick="closeHistory()" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center"><i data-lucide="x" class="text-gray-400" style="width:18px;height:18px"></i></button>
-      </div>
-      <div class="space-y-3">`;
-
+  let html = `<div class="p-5"><div class="flex items-center justify-between mb-4"><h3 class="text-base font-bold text-txt">ประวัติรายงาน (${allRecords.length})</h3><button onclick="closeHistory()" class="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center"><i data-lucide="x" class="text-gray-400" style="width:18px;height:18px"></i></button></div><div class="space-y-3">`;
   allRecords.forEach((rec, i) => {
     const fmtDate = rec.date ? rec.date.split('-').reverse().join('/') : '-';
-    html += `
-      <div class="msg-card rounded-2xl p-3.5 fade-in" style="animation-delay:${i*40}ms">
-        <div class="flex items-start justify-between gap-2">
-          <div class="min-w-0">
-            <div class="font-bold text-sm text-purple5 truncate">${rec.full_name || '-'}</div>
-            <div class="text-xs text-txtlight mt-0.5">${fmtDate} · ${rec.department || '-'} · ${rec.first_dx || '-'}</div>
-            ${rec.last_hd_date ? `<div class="text-xs text-txtlight">HD: ${rec.last_hd_date}</div>` : ''}
-            ${rec.symptoms ? `<div class="text-xs text-txt mt-1 line-clamp-2">${rec.symptoms}</div>` : ''}
-          </div>
-          <div class="flex items-center gap-1 flex-shrink-0">
-            <button onclick="viewRecord(${i})" class="w-7 h-7 rounded-lg hover:bg-mint1 flex items-center justify-center" title="ดู">
-              <i data-lucide="eye" class="text-mint4" style="width:14px;height:14px"></i>
-            </button>
-            <button onclick="confirmDelete(${i})" id="del-btn-${i}" class="w-7 h-7 rounded-lg hover:bg-red-50 flex items-center justify-center" title="ลบ">
-              <i data-lucide="trash-2" class="text-red-400" style="width:14px;height:14px"></i>
-            </button>
-          </div>
-        </div>
-        <div id="del-confirm-${i}" class="hidden mt-2 flex items-center gap-2 text-xs">
-          <span class="text-red-500 font-medium">ลบรายการนี้?</span>
-          <button onclick="doDelete(${i})" class="bg-red-500 text-white px-3 py-1 rounded-lg hover:bg-red-600 transition-colors">ยืนยัน</button>
-          <button onclick="cancelDelete(${i})" class="bg-gray-100 text-txt px-3 py-1 rounded-lg hover:bg-gray-200 transition-colors">ยกเลิก</button>
-        </div>
-      </div>`;
+    html += `<div class="msg-card rounded-2xl p-3.5 fade-in" style="animation-delay:${i*40}ms"><div class="flex items-start justify-between gap-2"><div class="min-w-0"><div class="font-bold text-sm text-purple5 truncate">${rec.full_name || '-'}</div><div class="text-xs text-txtlight mt-0.5">${fmtDate} · ${rec.department || '-'} · ${rec.first_dx || '-'}</div>${rec.last_hd_date ? `<div class="text-xs text-txtlight">HD: ${rec.last_hd_date}</div>` : ''}${rec.symptoms ? `<div class="text-xs text-txt mt-1 line-clamp-2">${rec.symptoms}</div>` : ''}</div><div class="flex items-center gap-1 flex-shrink-0"><button onclick="viewRecord(${i})" class="w-7 h-7 rounded-lg hover:bg-mint1 flex items-center justify-center" title="ดู"><i data-lucide="eye" class="text-mint4" style="width:14px;height:14px"></i></button><button onclick="confirmDelete(${i})" id="del-btn-${i}" class="w-7 h-7 rounded-lg hover:bg-red-50 flex items-center justify-center" title="ลบ"><i data-lucide="trash-2" class="text-red-400" style="width:14px;height:14px"></i></button></div></div><div id="del-confirm-${i}" class="hidden mt-2 flex items-center gap-2 text-xs"><span class="text-red-500 font-medium">ลบรายการนี้?</span><button onclick="doDelete(${i})" class="bg-red-500 text-white px-3 py-1 rounded-lg hover:bg-red-600 transition-colors">ยืนยัน</button><button onclick="cancelDelete(${i})" class="bg-gray-100 text-txt px-3 py-1 rounded-lg hover:bg-gray-200 transition-colors">ยกเลิก</button></div></div>`;
   });
-
   html += `</div></div>`;
   panel.innerHTML = html;
   lucide.createIcons();
 }
 
-function viewRecord(i) {
-  const rec = allRecords[i]; if (!rec) return;
-  closeHistory();
-  setTimeout(() => showPreviewCard(rec), 200);
-}
+function viewRecord(i) { const rec = allRecords[i]; if (!rec) return; closeHistory(); setTimeout(() => showPreviewCard(rec), 200); }
+function confirmDelete(i) { document.getElementById(`del-confirm-${i}`).classList.remove('hidden'); document.getElementById(`del-btn-${i}`).classList.add('hidden'); }
+function cancelDelete(i) { document.getElementById(`del-confirm-${i}`).classList.add('hidden'); document.getElementById(`del-btn-${i}`).classList.remove('hidden'); }
+function doDelete(i) { allRecords.splice(i, 1); localStorage.setItem('admitRecords', JSON.stringify(allRecords)); showToast('ลบรายการแล้ว', 'ok'); renderHistory(); }
 
-function confirmDelete(i) {
-  document.getElementById(`del-confirm-${i}`).classList.remove('hidden');
-  document.getElementById(`del-btn-${i}`).classList.add('hidden');
-}
-function cancelDelete(i) {
-  document.getElementById(`del-confirm-${i}`).classList.add('hidden');
-  document.getElementById(`del-btn-${i}`).classList.remove('hidden');
-}
-function doDelete(i) {
-  allRecords.splice(i, 1);
-  localStorage.setItem('admitRecords', JSON.stringify(allRecords));
-  showToast('ลบรายการแล้ว', 'ok');
-  renderHistory();
-}
-
-// ===== Toast =====
 function showToast(msg, type) {
   const el = document.getElementById('toast');
   let toastClass = 'success-toast';
   if (type === 'warn') toastClass = 'warn-toast';
   else if (type === 'error') toastClass = 'error-toast';
-  
   el.innerHTML = `<div class="${toastClass} text-white px-5 py-2.5 rounded-2xl card-shadow text-sm font-medium toast-in flex items-center gap-2">${msg}</div>`;
   el.classList.remove('hidden');
   setTimeout(() => el.classList.add('hidden'), 3000);
@@ -411,4 +487,3 @@ lucide.createIcons();
 </script>
 </body>
 </html>
-```
